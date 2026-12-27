@@ -103,6 +103,7 @@ public final class RelayEngine {
     /// Files a link an agent asked to save. Returns its name when it was new and valid.
     @ObservationIgnored public var saveSkill: ((_ url: String, _ name: String?, _ agent: String) -> String?)?
     @ObservationIgnored private let store: Store
+    @ObservationIgnored private let projectsHome: URL
     @ObservationIgnored private let makeAdapter: @Sendable (Participant) -> any ParticipantAdapter
     @ObservationIgnored private let turnTimeout: TimeInterval
     @ObservationIgnored private var adapters: [UUID: any ParticipantAdapter] = [:]
@@ -113,9 +114,9 @@ public final class RelayEngine {
     @ObservationIgnored private var lastDraft: (text: String, to: [UUID], at: Date)?
     @ObservationIgnored private var saves: [UUID: Task<Void, Never>] = [:]
 
-    public init(store: Store, turnTimeout: TimeInterval = Bounds.turnTimeout,
+    public init(store: Store, projectsHome: URL = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("AgentRelay", isDirectory: true), turnTimeout: TimeInterval = Bounds.turnTimeout,
                 makeAdapter: @escaping @Sendable (Participant) -> any ParticipantAdapter = AdapterFactory.make) {
-        self.store = store; self.turnTimeout = turnTimeout; self.makeAdapter = makeAdapter
+        self.projectsHome = projectsHome; self.store = store; self.turnTimeout = turnTimeout; self.makeAdapter = makeAdapter
         workspaces = store.loadWorkspaces()
         for i in workspaces.indices {
             workspaces[i].applyDefaultLead()
@@ -150,13 +151,45 @@ public final class RelayEngine {
         update(id) { $0.chooseLead(pid) }
     }
 
-    public func openDemo() -> UUID {
-        if let existing = workspaces.first(where: \.isDemo) { return existing.id }
-        try? FileManager.default.createDirectory(at: store.demoFolder, withIntermediateDirectories: true)
-        let w = DemoProject.workspace(folder: store.demoFolder.path)
+    /// One click: a fresh folder, every agent found on this Mac, and a name taken from the first message.
+    /// An untouched new project is reused, so pressing twice does not leave empty ones behind.
+    public func newProject(agents: [ProviderKind]) throws -> UUID {
+        if let blank = workspaces.first(where: { $0.awaitsName == true && $0.messages.isEmpty && $0.tasks.isEmpty }) { return blank.id }
+        let files = FileManager.default
+        var n = 1
+        while files.fileExists(atPath: projectsHome.appendingPathComponent("Project \(n)").path) { n += 1 }
+        let folder = projectsHome.appendingPathComponent("Project \(n)", isDirectory: true)
+        try files.createDirectory(at: folder, withIntermediateDirectories: true)
+        return start(name: "", folder: folder.path, agents: agents, awaitsName: true)
+    }
+
+    /// Uses a folder the owner already has, named after it. Returns nil when the folder is unsuitable.
+    public func openFolder(_ folder: URL, agents: [ProviderKind]) -> UUID? {
+        guard Self.isAcceptable(folder: folder.path) else { return nil }
+        return start(name: folder.lastPathComponent, folder: folder.path, agents: agents, awaitsName: false)
+    }
+
+    private func start(name: String, folder: String, agents: [ProviderKind], awaitsName: Bool) -> UUID {
+        var w = Workspace(name: name, folder: folder)
+        w.awaitsName = awaitsName ? true : nil
+        w.participants = agents.enumerated().map { Participant(kind: $1, colorIndex: $1 == .claudeCode ? 0 : $1 == .codex ? 1 : $0 + 2) }
         add(w)
         refresh(w.id)
         return w.id
+    }
+
+    public func rename(_ id: UUID, _ name: String) {
+        let n = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !n.isEmpty else { return }
+        update(id) { $0.name = String(n.prefix(80)); $0.awaitsName = nil }
+    }
+
+    /// The first line of a message, cut at a word.
+    static func title(from text: String) -> String? {
+        guard let line = text.split(whereSeparator: \.isNewline).map({ $0.trimmingCharacters(in: .whitespaces) }).first(where: { !$0.isEmpty }), !Redactor.containsSecret(line) else { return nil }
+        guard line.count > 42 else { return line }
+        let cut = line.prefix(42), word = cut.lastIndex(of: " ").map { cut[..<$0] } ?? cut
+        return word.trimmingCharacters(in: CharacterSet(charactersIn: " ,.;:-")) + "…"
     }
 
     public func removeWorkspace(_ id: UUID) {
@@ -177,8 +210,6 @@ public final class RelayEngine {
 
     public func addParticipant(_ p: Participant, to id: UUID) {
         guard let w = workspace(id), w.participants.count < Bounds.maxParticipants else { return }
-        // Demo and real agents never share a project.
-        guard w.isDemo ? (p.kind == .demo || p.kind == .manual) : p.kind != .demo else { return }
         update(id) { $0.participants.append(p); $0.applyDefaultLead() }
         refresh(id, only: p.id)
     }
@@ -295,6 +326,7 @@ public final class RelayEngine {
         message.quote = draft.quote
         if !draft.skills.isEmpty { message.skills = draft.skills.map { SkillUse(name: $0.name, url: $0.url) } }
         update(id) {
+            if $0.awaitsName == true, let t = Self.title(from: text) { $0.name = t; $0.awaitsName = nil }
             $0.messages.append(message)
             $0.rounds.append(RoundRecord(id: rid, startedAt: Date(), participantIDs: to))
         }
@@ -414,7 +446,7 @@ public final class RelayEngine {
                 if spent > self.turnTimeout { timedOut = true; await a.cancel(); return }
             }
         }
-        let prompt = PromptBuilder.build(for: p.name, others: others, project: w.name, messages: incoming, turn: turn, of: total, lead: lead)
+        let prompt = PromptBuilder.build(for: p.name, others: others, project: w.name.isEmpty ? URL(fileURLWithPath: w.folder).lastPathComponent : w.name, messages: incoming, turn: turn, of: total, lead: lead)
         let result: Result<TurnResult, RelayError>
         do { result = .success(try await a.run(TurnRequest(prompt: prompt, folder: w.folder, participant: p)) { sink.yield($0) }) }
         catch let e as RelayError { result = .failure(e) }
@@ -446,9 +478,7 @@ public final class RelayEngine {
                 $0.messages.append(m)
                 if let i = $0.rounds.firstIndex(where: { $0.id == r.id }) { $0.rounds[i].turns += 1 }
             }
-            if !w.isDemo {
-                for r in SkillLibrary.requests(in: text) { if let n = saveSkill?(r.url, r.name, p.name) { note(Phrase("skill.savedBy", p.name, n), in: w.id) } }
-            }
+            for r in SkillLibrary.requests(in: text) { if let n = saveSkill?(r.url, r.name, p.name) { note(Phrase("skill.savedBy", p.name, n), in: w.id) } }
             reports.append(TurnReport(name: p.name, text: m.phrase == nil ? text : nil, problem: m.phrase))
             return .success(m)
         }

@@ -2,7 +2,7 @@
 
 A Mac app where your AI coding agents work together in one conversation. You start each round, choose who takes part, and decide what gets passed on.
 
-![A round in the demo project](docs/conversation-demo.jpg)
+![A new project](docs/project.jpg)
 
 It runs the official Claude Code and Codex clients you already have, signed in with your own subscription. Any other AI app can join by copy and paste.
 
@@ -10,6 +10,7 @@ It runs the official Claude Code and Codex clients you already have, signed in w
 
 ## What it does
 
+- **One click to start.** New Project makes a folder in `~/AgentRelay`, adds the agents found on your Mac and names itself from your first message. To use a folder you already have, choose File > Open a Folder.
 - **One lead.** Codex leads by default: it speaks first, gives the others their tasks and has the last word. You can choose a different lead, or none.
 - **You check handoffs.** Each agent's message waits until you pass it on. You can edit it first.
 - **Rounds always end.** At most 12 replies, with a stop when agents repeat themselves, a pause at usage limits, and time limits.
@@ -18,8 +19,6 @@ It runs the official Claude Code and Codex clients you already have, signed in w
 - **Usage and limits.** Only figures the clients report themselves. Anything else says "Unknown".
 - **Telegram.** Optional, with your own bot and one paired account. It works while the Mac is awake and the app is open.
 - **English and Russian.**
-
-![The notch panel in the demo project](docs/notch-demo.jpg)
 
 ## Build it
 
@@ -30,7 +29,7 @@ You need macOS 15 or later and Xcode. There are no dependencies to download.
     ./scripts/build-app.sh
     open dist/AgentRelay.app
 
-The app is signed for the Mac that built it. Choose Open Demo to try it with scripted replies and no AI.
+The app is signed for the Mac that built it.
 
 Run the tests with `swift test`. They use a stand-in client and mock servers, never a real account.
 

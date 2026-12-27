@@ -134,10 +134,10 @@ struct NotchView: View {
     @FocusState private var focused: Bool
     static let wing: CGFloat = 46
 
-    /// The project with a round running, else the one last opened, else the newest real one.
+    /// The project with a round running, else the one last opened.
     static var project: Workspace? {
         let m = AppModel.shared, e = m.engine
-        return e.workspace(e.round?.workspaceID) ?? e.workspace(m.lastProject) ?? e.workspaces.last { !$0.isDemo } ?? e.workspaces.last
+        return e.workspace(e.round?.workspaceID) ?? e.workspace(m.lastProject) ?? e.workspaces.last
     }
     private var running: [Participant] {
         guard let w = model.engine.workspace(model.engine.round?.workspaceID) else { return [] }
@@ -206,7 +206,7 @@ struct NotchView: View {
             } else {
                 VStack(spacing: 10) {
                     Text(L.t("notch.noProject")).font(.system(size: 13)).foregroundStyle(.white.opacity(0.7))
-                    Button(L.t("menu.newProject")) { NotchController.shared.dismiss(); model.openMain(); model.showsNewProject = true }.buttonStyle(PrimaryButton())
+                    Button(L.t("menu.newProject")) { NotchController.shared.dismiss(); model.openMain(); model.newProject() }.buttonStyle(PrimaryButton())
                 }.frame(maxWidth: .infinity).padding(.vertical, 14)
             }
         }
@@ -236,7 +236,7 @@ struct NotchView: View {
                     else { Avatar(name: participant.name, color: color, size: 26).opacity(0.9) }
                 }.frame(width: 54, height: 54).overlay { if busy { WorkingRing(color: .white, size: 68).clipShape(Circle()).opacity(0) } }
                 Text(verbatim: participant.name).font(.system(size: 11.5, weight: .medium)).lineLimit(1)
-                Text(resets.map { L.t("usage.resets", L.when($0)) } ?? (left == nil ? L.t(participant.kind == .manual ? "notch.manual" : participant.kind == .demo ? "notch.demo" : "notch.unknown") : L.t("notch.left")))
+                Text(resets.map { L.t("usage.resets", L.when($0)) } ?? (left == nil ? L.t(participant.kind == .manual ? "notch.manual" : "notch.unknown") : L.t("notch.left")))
                     .font(.system(size: 10)).foregroundStyle(.white.opacity(0.55)).lineLimit(2).multilineTextAlignment(.center).frame(height: 25, alignment: .top)
             }
             .accessibilityElement(children: .ignore).accessibilityLabel(Text(verbatim: participant.name)).accessibilityValue(left.map { L.t("usage.left", "\($0)") } ?? L.t("usage.unknown"))
@@ -272,7 +272,7 @@ struct NotchView: View {
                         .frame(width: 26, height: 26).background(ready ? .white : .white.opacity(0.12), in: Circle())
                 }.buttonStyle(.plain).disabled(!ready).accessibilityLabel(L.t(stops ? "round.stop" : "composer.send"))
             }.padding(.leading, 14).padding(.trailing, 6).frame(height: 38).background(.white.opacity(0.11), in: Capsule())
-            Text(state.problem.map { L.t($0 == .looksSecret ? "notch.secret" : $0.phrase.key) } ?? L.t("notch.target", w.name)).font(.system(size: 10.5)).foregroundStyle(state.problem == nil ? .white.opacity(0.5) : Tone.alarm).lineLimit(1).padding(.leading, 14)
+            Text(state.problem.map { L.t($0 == .looksSecret ? "notch.secret" : $0.phrase.key) } ?? L.t("notch.target", w.title)).font(.system(size: 10.5)).foregroundStyle(state.problem == nil ? .white.opacity(0.5) : Tone.alarm).lineLimit(1).padding(.leading, 14)
         }
     }
 

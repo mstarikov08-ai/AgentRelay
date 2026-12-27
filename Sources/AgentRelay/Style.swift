@@ -130,7 +130,6 @@ struct StateText {
         case .ready(let plan): make(plan.map { L.t("avail.readyPlan", $0.capitalized) } ?? L.t("avail.ready"), "checkmark.circle.fill", .good)
         case .unverified: make(L.t("avail.unverified"), "questionmark.circle.fill", .calm)
         case .manual: make(L.t("avail.manual"), "arrow.left.arrow.right", .calm)
-        case .demo: make(L.t("avail.demo"), "theatermasks.fill", .calm)
         case .unavailable(.signedOut): make(L.t("state.signedOut"), "xmark.circle.fill", .wrong)
         case .unavailable(.notSubscription): make(L.t("state.billing"), "xmark.circle.fill", .wrong)
         case .unavailable(let e): make(L.t(e.phrase), "xmark.circle.fill", .wrong)
@@ -215,6 +214,11 @@ struct EditBox: View {
         TextEditor(text: $text).font(.system(size: 13.5)).scrollContentBackground(.hidden).padding(8).frame(height: height)
             .background(Tone.field, in: RoundedRectangle(cornerRadius: 10, style: .continuous)).accessibilityLabel(label)
     }
+}
+
+extension Workspace {
+    /// A new project has no name until its first message.
+    @MainActor var title: String { name.isEmpty ? L.t("project.untitled") : name }
 }
 
 extension AccessLevel { @MainActor var title: String { L.t("access.\(rawValue)") } }

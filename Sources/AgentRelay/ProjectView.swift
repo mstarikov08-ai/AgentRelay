@@ -21,8 +21,8 @@ struct ProjectView: View {
             }
         }
         .foregroundStyle(Tone.ink).background(Tone.field)
-        .navigationTitle(workspace.name)
-        .navigationSubtitle(Text(verbatim: workspace.isDemo ? L.t("demo.banner") : (workspace.folder as NSString).abbreviatingWithTildeInPath))
+        .navigationTitle(workspace.title)
+        .navigationSubtitle(Text(verbatim: (workspace.folder as NSString).abbreviatingWithTildeInPath))
         .toolbar {
             Button { model.engine.refresh(workspace.id) } label: { Label(L.t("menu.refresh"), systemImage: "arrow.clockwise") }.help(L.t("menu.refresh"))
             Button { model.showsTasks.toggle() } label: { Label(L.t("tasks.title"), systemImage: "checklist") }.help(L.t("tasks.title"))
@@ -455,8 +455,8 @@ struct Composer: View {
         let d = draft.wrappedValue
         let names = workspace.participants.filter { chosen.contains($0.id) }.map(\.name)
         if names.isEmpty { return L.t("send.noRecipients") }
-        if d.discuss, names.count < 2 { return L.t("send.needsTwo") }
-        guard d.discuss else { return names.count == 1 ? L.t("summary.one", names[0]) : L.t("summary.each", names.joined(separator: ", ")) }
+        // One agent alone has nobody to discuss with, so it is simply asked.
+        guard d.discuss, names.count > 1 else { return names.count == 1 ? L.t("summary.one", names[0]) : L.t("summary.each", names.joined(separator: ", ")) }
         let lead = workspace.leadID.flatMap { chosen.contains($0) ? model.engine.participant($0)?.name : nil }
         let turns = min(RelayEngine.schedule(chosen, passes: d.passes, lead: workspace.leadID).count, Bounds.maxTurnsPerRound)
         let who = lead.map { L.t("summary.lead", $0) } ?? L.t("summary.order", names.joined(separator: ", "))

@@ -9,7 +9,7 @@ public struct Phrase: Codable, Hashable, Sendable {
 }
 
 public enum ProviderKind: String, Codable, Sendable, CaseIterable {
-    case claudeCode, codex, antigravity, grok, acp, manual, demo
+    case claudeCode, codex, antigravity, grok, acp, manual
 
     public var defaultName: String {
         switch self {
@@ -19,7 +19,6 @@ public enum ProviderKind: String, Codable, Sendable, CaseIterable {
         case .grok: "Grok"
         case .acp: "ACP"
         case .manual: "Manual"
-        case .demo: "Demo"
         }
     }
 
@@ -29,7 +28,7 @@ public enum ProviderKind: String, Codable, Sendable, CaseIterable {
         case .claudeCode: [.talk, .read, .work]
         case .codex: [.read, .work]
         case .antigravity, .grok, .acp: [.clientManaged]
-        case .manual, .demo: [.none]
+        case .manual: [.none]
         }
     }
 
@@ -150,7 +149,8 @@ public struct Workspace: Codable, Identifiable, Hashable, Sendable {
     public var id = UUID()
     public var name: String
     public var folder: String
-    public var isDemo = false
+    /// Set while the project still waits for its first message to give it a name.
+    public var awaitsName: Bool?
     public var participants: [Participant] = []
     public var messages: [Message] = []
     public var tasks: [WorkTask] = []
@@ -173,8 +173,8 @@ public struct Workspace: Codable, Identifiable, Hashable, Sendable {
         // Lane order is speaking order, and the lead speaks first.
         if let i = participants.firstIndex(where: { $0.id == id }) { participants.insert(participants.remove(at: i), at: 0) }
     }
-    public init(name: String, folder: String, isDemo: Bool = false) {
-        self.name = name; self.folder = folder; self.isDemo = isDemo
+    public init(name: String, folder: String) {
+        self.name = name; self.folder = folder
     }
 }
 

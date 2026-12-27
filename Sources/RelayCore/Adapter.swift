@@ -18,12 +18,11 @@ public enum Availability: Equatable, Sendable {
     /// Installed, but the client offers no documented way to confirm its sign-in first.
     case unverified
     case manual
-    case demo
     case unavailable(RelayError)
 
     public var canSend: Bool {
         switch self {
-        case .ready, .unverified, .manual, .demo: true
+        case .ready, .unverified, .manual: true
         case .unchecked, .checking, .unavailable: false
         }
     }
@@ -153,7 +152,7 @@ public enum ClientLocator {
                 .map { "\($0)/\(codexInApp)" }.first(where: FileManager.default.isExecutableFile(atPath:))
         case .antigravity: return onPath("agy")
         case .grok: return onPath("grok")
-        case .acp, .manual, .demo: return nil
+        case .acp, .manual: return nil
         }
     }
 

@@ -98,7 +98,7 @@ struct RoundPill: View {
     }
     private var status: String {
         let e = model.engine
-        if round.workspaceID != workspace.id { return L.t("round.elsewhere", e.workspace(round.workspaceID)?.name ?? "") }
+        if round.workspaceID != workspace.id { return L.t("round.elsewhere", e.workspace(round.workspaceID)?.title ?? "") }
         switch round.phase {
         case .stopping: return L.t("round.stopping")
         case .pausing: return L.t("round.pausing")

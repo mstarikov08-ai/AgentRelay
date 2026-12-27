@@ -79,30 +79,6 @@ public actor ManualAdapter: ParticipantAdapter {
     public func cancel() { waiting?.resume(throwing: RelayError.cancelled); waiting = nil }
 }
 
-/// Scripted replies for the demo project. Contacts nothing.
-public actor DemoAdapter: ParticipantAdapter {
-    private let name: String
-    private let replies: [String]
-    private let delay: Double
-    private var turn = 0
-    private var cancelled = false
-
-    public init(name: String, replies: [String], delay: Double = 0.03) { self.name = name; self.replies = replies; self.delay = delay }
-    public func probe(folder: String) async -> Probe { Probe(.demo) }
-    public func run(_ request: TurnRequest, emit: @escaping @Sendable (TurnEvent) -> Void) async throws -> TurnResult {
-        cancelled = false
-        let text = replies.isEmpty ? PromptBuilder.doneMarker : replies[turn % replies.count]
-        turn += 1
-        for word in text.split(separator: " ", omittingEmptySubsequences: false) {
-            if cancelled { throw RelayError.cancelled }
-            emit(.text(word + " "))
-            try? await Task.sleep(for: .seconds(delay))
-        }
-        return TurnResult(text: text)
-    }
-    public func cancel() { cancelled = true }
-}
-
 public enum AdapterFactory {
     public static func make(_ p: Participant) -> any ParticipantAdapter {
         switch p.kind {
@@ -111,32 +87,6 @@ public enum AdapterFactory {
         case .antigravity: AntigravityAdapter(programPath: p.programPath)
         case .grok, .acp: ACPAdapter(kind: p.kind, programPath: p.programPath, arguments: p.arguments)
         case .manual: ManualAdapter()
-        case .demo: DemoAdapter(name: p.name, replies: DemoProject.replies[p.name] ?? [])
         }
-    }
-}
-
-public enum DemoProject {
-    public static let brief = "DEMO: Plan the opening day of an imaginary paper-boat museum. Agree on one main exhibit."
-    static let replies: [String: [String]] = [
-        "Demo Planner": [
-            "[DEMO] I suggest one long table of boats, sorted by fold count. Question for Reviewer: is one table enough for 40 visitors?",
-            "[DEMO] Agreed on two shorter tables. I'll put the simplest boats nearest the door.",
-        ],
-        "Demo Reviewer": [
-            "[DEMO] Finding: one table creates a queue. Two shorter tables keep people moving and need no extra staff.",
-            "[NO FURTHER INPUT]",
-        ],
-        "Demo Writer": [
-            "[DEMO] Draft sign: \"Every boat here began as a flat sheet.\" It works with either layout.",
-            "[NO FURTHER INPUT]",
-        ],
-    ]
-    public static func workspace(folder: String) -> Workspace {
-        var w = Workspace(name: "DEMO · Paper-boat museum", folder: folder, isDemo: true)
-        w.participants = ["Demo Planner", "Demo Reviewer", "Demo Writer"].enumerated().map { Participant(kind: .demo, name: $1, colorIndex: $0) }
-        w.chooseLead(w.participants[0].id)
-        w.tasks = [WorkTask(title: "DEMO: choose the main exhibit", assignee: w.participants[0].id)]
-        return w
     }
 }

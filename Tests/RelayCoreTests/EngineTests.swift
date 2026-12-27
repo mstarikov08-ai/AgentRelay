@@ -242,14 +242,36 @@ import Testing
         #expect(throws: SendProblem.needsTwo) { try b.engine.send(Draft(text: "x", recipients: d.recipients, mode: .discuss(passes: 2)), in: b.id) }
     }
 
-    @Test func demoAndRealAgentsNeverMix() {
-        let b = Bench([("A", ScriptedAdapter([]))])
-        b.engine.addParticipant(Participant(kind: .demo), to: b.id)
-        #expect(b.engine.workspace(b.id)!.participants.count == 1)
-        let demo = b.engine.workspace(b.engine.openDemo())!
-        #expect(demo.participants.count == 3 && demo.name.contains("DEMO"))
-        b.engine.addParticipant(Participant(kind: .claudeCode), to: demo.id)
-        #expect(b.engine.workspace(demo.id)!.participants.count == 3)
+    @Test func newProjectNeedsNothingAndNamesItself() async throws {
+        let d = TempDir(), home = d.url.appendingPathComponent("home")
+        let e = RelayEngine(store: Store(root: d.url), projectsHome: home) { _ in ScriptedAdapter([.say("one"), .say("two")]) }
+        let id = try e.newProject(agents: [.codex, .claudeCode])
+        let w = e.workspace(id)!
+        #expect(w.name.isEmpty && w.folder == home.appendingPathComponent("Project 1").path && w.participants.map(\.kind) == [.codex, .claudeCode])
+        #expect(w.leadID == w.participants[0].id && FileManager.default.fileExists(atPath: w.folder))
+        #expect(try e.newProject(agents: [.codex]) == id, "an untouched project is reused")
+        try e.send(Draft(text: "\nPlan the opening day of the paper-boat museum, with a list\nSecond line", recipients: [w.participants[0].id]), in: id)
+        #expect(e.workspace(id)!.name == "Plan the opening day of the paper-boat…")
+        try await eventually { e.round == nil }
+        try e.send(Draft(text: "Another message", recipients: [w.participants[0].id]), in: id)
+        #expect(e.workspace(id)!.name == "Plan the opening day of the paper-boat…", "only the first message names it")
+        try await eventually { e.round == nil }
+        let second = try e.newProject(agents: [])
+        #expect(second != id && e.workspace(second)!.folder.hasSuffix("Project 2"))
+        e.rename(second, "  Mine "); #expect(e.workspace(second)!.name == "Mine")
+    }
+
+    @Test func openingAFolderKeepsItsNameAndSecretsNeverBecomeTitles() {
+        let d = TempDir(), e = RelayEngine(store: Store(root: TempDir().url)) { _ in ScriptedAdapter([]) }
+        #expect(e.openFolder(URL(fileURLWithPath: NSHomeDirectory()), agents: []) == nil)
+        #expect(e.workspace(e.openFolder(d.url, agents: [.codex]))?.name == d.url.lastPathComponent)
+        #expect(RelayEngine.title(from: "password: hunter2hunter") == nil && RelayEngine.title(from: "Привет") == "Привет")
+    }
+
+    @Test func oldDemoProjectsDisappear() throws {
+        let d = TempDir(), store = Store(root: d.url, discard: { try? FileManager.default.removeItem(at: $0) }), f = d.url.appendingPathComponent("projects/old.json")
+        try Data(#"{"isDemo":true,"name":"DEMO"}"#.utf8).write(to: f)
+        #expect(store.loadWorkspaces().isEmpty && !FileManager.default.fileExists(atPath: f.path))
     }
 
     @Test func unsuitableFoldersAreRefused() {

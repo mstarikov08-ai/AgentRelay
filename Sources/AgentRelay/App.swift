@@ -22,7 +22,8 @@ final class AppModel {
     /// Reopens the main window. Set once the window exists.
     @ObservationIgnored var openMain: () -> Void = {}
     var drafts: [UUID: ComposerDraft] = [:]
-    var showsNewProject = false
+    /// A problem worth an alert.
+    var alert: String?
     var showsAdd = false
     var showsTasks = false
     var showsAbout = false
@@ -52,6 +53,20 @@ final class AppModel {
         next.text = ""; next.quote = nil; next.kind = .note; next.skills = []
         drafts[w.id] = next
         return nil
+    }
+
+    private var found: [ProviderKind] { [.codex, .claudeCode, .antigravity, .grok].filter { ClientLocator.find($0) != nil } }
+
+    func newProject() {
+        do { show(try engine.newProject(agents: found)) } catch { alert = L.t("project.failed", error.localizedDescription) }
+    }
+    func openFolder() {
+        guard let u = chooseFolder() else { return }
+        if let id = engine.openFolder(u, agents: found) { show(id) } else { alert = L.t("project.badFolder") }
+    }
+    private func show(_ id: UUID) {
+        place = .project(id)
+        if engine.workspace(id)?.participants.isEmpty == true { showsAdd = true }
     }
 
     func start() {
@@ -110,8 +125,8 @@ struct RelayCommands: Commands {
     @Bindable var model: AppModel
     var body: some Commands {
         CommandGroup(replacing: .newItem) {
-            Button(L.t("menu.newProject")) { model.showsNewProject = true }.keyboardShortcut("n")
-            Button(L.t("menu.openDemo")) { model.place = .project(model.engine.openDemo()) }
+            Button(L.t("menu.newProject")) { model.newProject() }.keyboardShortcut("n")
+            Button(L.t("menu.openFolder")) { model.openFolder() }.keyboardShortcut("o")
         }
         CommandMenu(L.t("menu.round")) {
             Button(L.t("menu.addParticipant")) { model.showsAdd = true }.disabled(model.project == nil)

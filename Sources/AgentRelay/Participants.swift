@@ -23,7 +23,7 @@ struct ParticipantEditor: View {
                 StateLabel(runtime: r)
                 if let v = r.probe.version { LabeledContent(L.t("participant.version")) { Text(verbatim: v).textSelection(.enabled) } }
                 if let path = r.probe.programPath { LabeledContent(L.t("participant.program")) { Text(verbatim: path).lineLimit(1).truncationMode(.middle).help(path) } }
-                if p.kind != .manual, p.kind != .demo { LabeledContent(L.t("participant.checked")) { Text(L.when(r.probe.checkedAt)) } }
+                if p.kind != .manual { LabeledContent(L.t("participant.checked")) { Text(L.when(r.probe.checkedAt)) } }
             }
             Section {
                 Toggle(L.t("lead.toggle"), isOn: Binding(get: { model.engine.workspace(workspace)?.leadID == id }, set: { model.engine.chooseLead($0 ? id : nil, in: workspace) }))
@@ -73,7 +73,7 @@ struct ParticipantEditor: View {
                 Button(L.t("participant.remove"), role: .destructive) { model.engine.removeParticipant(id, from: workspace) }
             }
         }
-        .formStyle(.grouped).disabled(busy).frame(width: 410, height: p.kind == .manual ? 470 : p.kind == .demo ? 330 : 580)
+        .formStyle(.grouped).disabled(busy).frame(width: 410, height: p.kind == .manual ? 470 : 580)
     }
 }
 
@@ -89,10 +89,7 @@ struct AddParticipantSheet: View {
 
     var body: some View {
         SheetFrame(title: L.t("add.title"), width: 500, height: 430) {
-            if workspace.isDemo { Text(L.t("add.demoOnly")).font(.system(size: 13.5)).fixedSize(horizontal: false, vertical: true) }
-            else {
-                group("add.clients") { client(.codex, "add.codex"); client(.claudeCode, "add.claude"); client(.antigravity, "add.gemini"); client(.grok, "add.grok") }
-            }
+            group("add.clients") { client(.codex, "add.codex"); client(.claudeCode, "add.claude"); client(.antigravity, "add.gemini"); client(.grok, "add.grok") }
             group("add.manual") {
                 ForEach(ClientLocator.installedAIApps(), id: \.self) { app in
                     let name = app.deletingPathExtension().lastPathComponent
@@ -105,27 +102,25 @@ struct AddParticipantSheet: View {
                 }
                 Note(L.t("add.manualNote"))
             }
-            if !workspace.isDemo {
-                group("add.acp") {
-                    HStack(spacing: 8) {
-                        Text(verbatim: program?.lastPathComponent ?? L.t("project.noFolder")).foregroundStyle(program == nil ? Tone.soft : Tone.ink).lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
-                        Button(L.t("project.chooseButton")) {
-                            guard let u = chooseProgram() else { return }
-                            refused = ClientLocator.isDisallowedACPProgram(u.path); program = refused ? nil : u
-                        }.buttonStyle(QuietButton())
-                    }
-                    if refused { Text(L.t("add.geminiRefused")).font(.system(size: 12.5)).foregroundStyle(Tone.alarm).fixedSize(horizontal: false, vertical: true) }
-                    HStack(spacing: 8) {
-                        field(L.t("add.arguments"), $arguments, L.t("add.argumentsPrompt"))
-                        Button(L.t("add.add")) {
-                            guard let program else { return }
-                            var p = Participant(kind: .acp, name: program.lastPathComponent)
-                            p.programPath = program.path; p.arguments = arguments.split(separator: " ").map(String.init)
-                            add(p)
-                        }.buttonStyle(QuietButton()).disabled(program == nil)
-                    }
-                    Note(L.t("add.acpNote"))
+            group("add.acp") {
+                HStack(spacing: 8) {
+                    Text(verbatim: program?.lastPathComponent ?? L.t("project.noFolder")).foregroundStyle(program == nil ? Tone.soft : Tone.ink).lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
+                    Button(L.t("project.chooseButton")) {
+                        guard let u = chooseProgram() else { return }
+                        refused = ClientLocator.isDisallowedACPProgram(u.path); program = refused ? nil : u
+                    }.buttonStyle(QuietButton())
                 }
+                if refused { Text(L.t("add.geminiRefused")).font(.system(size: 12.5)).foregroundStyle(Tone.alarm).fixedSize(horizontal: false, vertical: true) }
+                HStack(spacing: 8) {
+                    field(L.t("add.arguments"), $arguments, L.t("add.argumentsPrompt"))
+                    Button(L.t("add.add")) {
+                        guard let program else { return }
+                        var p = Participant(kind: .acp, name: program.lastPathComponent)
+                        p.programPath = program.path; p.arguments = arguments.split(separator: " ").map(String.init)
+                        add(p)
+                    }.buttonStyle(QuietButton()).disabled(program == nil)
+                }
+                Note(L.t("add.acpNote"))
             }
         } actions: { Button(L.t("common.done")) { dismiss() }.keyboardShortcut(.defaultAction).buttonStyle(QuietButton()) }
     }
@@ -175,12 +170,12 @@ struct AddParticipantSheet: View {
 struct UsageView: View {
     @Environment(AppModel.self) private var model
     var body: some View {
-        let real = model.engine.workspaces.filter { !$0.isDemo }
+        let real = model.engine.workspaces
         Page(title: L.t("usage.title")) {
             Text(L.t("usage.intro")).font(.system(size: 13.5)).lineSpacing(2).foregroundStyle(Tone.soft).fixedSize(horizontal: false, vertical: true)
             if !real.contains(where: { !$0.participants.isEmpty }) { Text(L.t("usage.empty")) }
             // Each participant is its own client instance, so figures are never merged between them.
-            ForEach(real) { w in ForEach(w.participants) { UsageSection(participant: $0, project: w.name) } }
+            ForEach(real) { w in ForEach(w.participants) { UsageSection(participant: $0, project: w.title) } }
         }
         .toolbar {
             ToolbarItem {
@@ -229,7 +224,6 @@ struct UsageSection: View {
         case .manual: "usage.manualNote"
         case .antigravity: r == nil ? "usage.antigravityNote" : nil
         case .grok, .acp: "usage.noInterface"
-        case .demo: nil
         }
     }
     private func number(_ n: Int) -> String { n.formatted(.number.locale(L.locale)) }
@@ -301,7 +295,7 @@ struct TelegramView: View {
                     t.configure { $0.workspaceID = v; $0.participantIDs = Set(model.engine.workspace(v)?.participants.map(\.id) ?? []) }
                 })) {
                     Text(L.t("telegram.chooseProject")).tag(UUID?.none)
-                    ForEach(model.engine.workspaces) { Text(verbatim: $0.name).tag(UUID?.some($0.id)) }
+                    ForEach(model.engine.workspaces) { Text(verbatim: $0.title).tag(UUID?.some($0.id)) }
                 }.fixedSize()
                 ForEach(model.engine.workspace(s.workspaceID)?.participants ?? []) { p in
                     Toggle(isOn: Binding(get: { s.participantIDs.contains(p.id) }, set: { on in t.configure { if on { $0.participantIDs.insert(p.id) } else { $0.participantIDs.remove(p.id) } } })) {
