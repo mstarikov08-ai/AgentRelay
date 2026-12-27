@@ -1,0 +1,7 @@
+.build/
+dist/
+.DS_Store
+
+# Local only: test reports and screenshots that show account details
+outputs/
+smoke-project/
