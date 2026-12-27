@@ -16,6 +16,8 @@ public actor CodexAdapter: ParticipantAdapter {
     private var fileChanges: [String: String] = [:]
     private var answers: [(phase: String?, text: String)] = []
     private var usage: RunUsage?
+    /// Sub-agent threads of the current turn, with the turn each one is on.
+    private var helpers: [String: String?] = [:]
     static let source = "Codex · account/rateLimits/read"
 
     public init(programPath: String? = nil) { self.programPath = programPath }
@@ -100,6 +102,8 @@ public actor CodexAdapter: ParticipantAdapter {
             "approvalsReviewer": "user",
         ]
         if let m = p.model { params["model"] = .string(m) }
+        // Sub-agents inherit this sandbox and these approvals; Codex documents both.
+        params["config"] = p.usesHelpers ? ["agents.enabled": true, "agents.max_concurrent_threads_per_session": .number(Double(Bounds.helpers))] : ["agents.enabled": false]
         return params
     }
 
@@ -149,7 +153,7 @@ public actor CodexAdapter: ParticipantAdapter {
         if cancelled { throw RelayError.cancelled }
 
         self.emit = emit
-        answers = []; usage = nil; earlyEnd = nil; fileChanges = [:]; running = true
+        answers = []; usage = nil; helpers = [:]; earlyEnd = nil; fileChanges = [:]; running = true
         defer { self.emit = nil; running = false; turnID = nil; approvals = [:] }
         let started = try await call(rpc, "turn/start", Self.turnParams(p, thread: thread!, folder: request.folder, prompt: request.prompt))
         turnID = started["turn"]["id"].string
@@ -158,6 +162,7 @@ public actor CodexAdapter: ParticipantAdapter {
         let turn: JSON = try await withCheckedThrowingContinuation { c in
             if let earlyEnd { c.resume(with: earlyEnd) } else { turnEnd = c }
         }
+        await stopHelpers()
         switch turn["status"].string {
         case "completed":
             let final = answers.filter { $0.phase != "commentary" }
@@ -176,6 +181,19 @@ public actor CodexAdapter: ParticipantAdapter {
         return .clientFailed(error["message"].string ?? info ?? "unknown")
     }
 
+    private func addUsage(_ p: JSON) {
+        let u = p["tokenUsage"]["last"]
+        let cached = u["cachedInputTokens"].int ?? 0
+        usage = (usage ?? RunUsage(turns: 1)) + RunUsage(input: max(0, (u["inputTokens"].int ?? 0) - cached), cached: cached, output: u["outputTokens"].int ?? 0)
+    }
+
+    /// Nothing may keep running unseen once the turn is over or stopped.
+    private func stopHelpers() async {
+        guard let rpc else { return }
+        for case (let thread, let turn?) in helpers { _ = try? await rpc.request("turn/interrupt", ["threadId": .string(thread), "turnId": .string(turn)], timeout: 5) }
+        helpers = [:]
+    }
+
     private func finish(_ result: Result<JSON, Error>) {
         guard running else { return }
         if let c = turnEnd { turnEnd = nil; c.resume(with: result) } else { earlyEnd = result }
@@ -187,13 +205,30 @@ public actor CodexAdapter: ParticipantAdapter {
             loadedThread = nil
             finish(.failure(cancelled ? RelayError.cancelled : RelayError.clientFailed(text.isEmpty ? "Codex closed the connection." : text)))
         case .notification(let method, let p):
-            if let t = p["threadId"].string, let loadedThread, t != loadedThread { return }
+            if let t = p["threadId"].string, let loadedThread, t != loadedThread {
+                // A sub-agent's words stay between it and its parent. Its turn and its tokens are noted.
+                guard helpers.keys.contains(t) else { return }
+                if method == "turn/started" { helpers[t] = p["turn"]["id"].string }
+                if method == "turn/completed" { helpers[t] = .some(nil) }
+                if method == "thread/tokenUsage/updated" { addUsage(p) }
+                return
+            }
             switch method {
             case "turn/started": turnID = p["turn"]["id"].string
             case "item/agentMessage/delta": if let d = p["delta"].string { emit?(.text(d)) }
             case "item/started":
                 let item = p["item"]
                 switch item["type"].string {
+                case "subAgentActivity":
+                    guard let id = item["agentThreadId"].string else { break }
+                    switch item["kind"].string {
+                    case "started":
+                        if !helpers.keys.contains(id) { helpers[id] = .some(nil) }
+                        emit?(.helper(id: id, label: item["agentPath"].string?.split(separator: "/").last.map(String.init), state: .working))
+                    case "completed": emit?(.helper(id: id, label: nil, state: .done))
+                    case "interrupted": emit?(.helper(id: id, label: nil, state: .failed))
+                    default: break
+                    }
                 case "commandExecution": emit?(.activity(item["command"].string ?? "command"))
                 case "fileChange":
                     let paths = item["changes"].array.compactMap { $0["path"].string }.joined(separator: "\n")
@@ -206,10 +241,7 @@ public actor CodexAdapter: ParticipantAdapter {
                     answers.append((p["item"]["phase"].string, t))
                 }
             case "thread/tokenUsage/updated":
-                let u = p["tokenUsage"]["last"]
-                let cached = u["cachedInputTokens"].int ?? 0
-                let step = RunUsage(input: max(0, (u["inputTokens"].int ?? 0) - cached), cached: cached, output: u["outputTokens"].int ?? 0)
-                usage = (usage ?? RunUsage(turns: 1)) + step
+                addUsage(p)
             case "account/rateLimits/updated":
                 emit?(.limits(Self.report(p)))
             case "serverRequest/resolved":
@@ -265,6 +297,7 @@ public actor CodexAdapter: ParticipantAdapter {
         guard running else { return }
         for a in approvals.values where a.method != "item/permissions/requestApproval" { try? await rpc?.reply(a.rpcID, ["decision": "cancel"]) }
         approvals = [:]
+        await stopHelpers()
         await interrupt()
         // If the client does not confirm, close it rather than leave a turn running unseen.
         try? await Task.sleep(for: .seconds(3))

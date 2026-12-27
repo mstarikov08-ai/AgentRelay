@@ -34,6 +34,11 @@ public actor ClaudeAdapter: ParticipantAdapter {
         return probe
     }
 
+    /// Documented ceilings: a few sub-agents at once, and none that start their own.
+    static func environment() -> [String: String] {
+        ClientEnvironment.make().merging(["CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS": "\(Bounds.helpers)", "CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH": "1"]) { $1 }
+    }
+
     static func arguments(for p: Participant, newSession: String) -> [String] {
         var args = ["-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages",
                     // Never looser than the client's normal prompting, whatever its saved default is.
@@ -43,8 +48,11 @@ public actor ClaudeAdapter: ParticipantAdapter {
         if let e = p.effort { args += ["--effort", e] }
         switch p.access {
         case .talk: args += ["--strict-mcp-config", "--setting-sources", "user", "--tools", ""]
-        case .read: args += ["--strict-mcp-config", "--setting-sources", "user", "--tools", "Read,Grep,Glob"]
-        default: break
+        case .read:
+            args += ["--strict-mcp-config", "--setting-sources", "user", "--tools", p.usesHelpers ? "Read,Grep,Glob,Task" : "Read,Grep,Glob",
+                     // Said twice on purpose: this also binds every sub-agent.
+                     "--disallowedTools", "Bash,Edit,Write,NotebookEdit,WebFetch,WebSearch"]
+        default: if !p.usesHelpers { args += ["--disallowedTools", "Task,Agent"] }
         }
         return args
     }
@@ -58,7 +66,7 @@ public actor ClaudeAdapter: ParticipantAdapter {
         if cancelled { throw RelayError.cancelled }
 
         let session = UUID().uuidString.lowercased()
-        let child = ChildProcess(executable: path, arguments: Self.arguments(for: request.participant, newSession: session), directory: request.folder)
+        let child = ChildProcess(executable: path, arguments: Self.arguments(for: request.participant, newSession: session), directory: request.folder, environment: Self.environment())
         self.child = child
         defer { self.child = nil }
         try child.start()
@@ -102,6 +110,10 @@ struct ClaudeStreamParser {
                 if let source = json["apiKeySource"].string, source != "none" { throw RelayError.notSubscription(source) }
                 if let id = json["session_id"].string { emit(.session(id)) }
                 if let m = json["model"].string { emit(.model(m)) }
+            case "task_started" where json["task_type"].string == "local_agent" || !json["subagent_type"].isNull:
+                if let id = json["task_id"].string { emit(.helper(id: id, label: json["description"].string ?? json["subagent_type"].string, state: .working)) }
+            case "task_notification":
+                if let id = json["task_id"].string { emit(.helper(id: id, label: nil, state: json["status"].string == "completed" ? .done : .failed)) }
             case "api_retry":
                 emit(.activity("\(json["error"].string ?? "retry") · \(json["attempt"].int ?? 1)/\(json["max_retries"].int ?? 1)"))
             default: break

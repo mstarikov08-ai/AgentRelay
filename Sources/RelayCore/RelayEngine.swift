@@ -15,6 +15,9 @@ public struct ParticipantRuntime: Equatable, Sendable {
     public var state: ParticipantState = .idle
     public var liveText = ""
     public var activity: String?
+    /// Sub-agents of the current turn.
+    public var helpers: [Helper] = []
+    public var helpersAtWork: Int { helpers.count { $0.state == .working } }
     /// The model the client itself reported, which may differ from the one requested.
     public var reportedModel: String?
     public var limits: LimitReport?
@@ -111,6 +114,10 @@ public final class RelayEngine {
     @ObservationIgnored private var handoffWaiters: [UUID: CheckedContinuation<HandoffDecision, Never>] = [:]
     @ObservationIgnored private var pauseWaiter: CheckedContinuation<PauseChoice, Never>?
     @ObservationIgnored private var reports: [TurnReport] = []
+    /// The lead's latest reply ended with a question for the owner.
+    @ObservationIgnored private var asksOwner = false
+    /// The round is ending because a newer message takes its place.
+    @ObservationIgnored private var superseded = false
     @ObservationIgnored private var lastDraft: (text: String, to: [UUID], at: Date)?
     @ObservationIgnored private var saves: [UUID: Task<Void, Never>] = [:]
 
@@ -172,7 +179,12 @@ public final class RelayEngine {
     private func start(name: String, folder: String, agents: [ProviderKind], awaitsName: Bool) -> UUID {
         var w = Workspace(name: name, folder: folder)
         w.awaitsName = awaitsName ? true : nil
-        w.participants = agents.enumerated().map { Participant(kind: $1, colorIndex: $1 == .claudeCode ? 0 : $1 == .codex ? 1 : $0 + 2) }
+        w.participants = agents.enumerated().map {
+            var p = Participant(kind: $1, colorIndex: $1 == .claudeCode ? 0 : $1 == .codex ? 1 : $0 + 2)
+            // Reading the project's own folder lets Claude Code check work and use sub-agents. It still cannot change anything.
+            if $1 == .claudeCode { p.access = .read }
+            return p
+        }
         add(w)
         refresh(w.id)
         return w.id
@@ -302,8 +314,29 @@ public final class RelayEngine {
 
     // MARK: Rounds
 
-    @discardableResult
-    public func send(_ draft: Draft, in id: UUID, fromTelegram: Bool = false, keepAccess: Bool = true) throws(SendProblem) -> UUID {
+    /// True while nothing more happens until the owner decides something.
+    public var waitsForOwner: Bool {
+        guard let round else { return false }
+        if case .paused = round.phase { return true }
+        return !held.isEmpty || !approvals.isEmpty || round.plan.contains { state(of: $0).manualPrompt != nil }
+    }
+
+    /// Ends the current round because the owner has written something new. False if it would not stop.
+    public func makeWay() async -> Bool {
+        guard round != nil else { return true }
+        superseded = true
+        stopRound()
+        for _ in 0..<120 where round != nil { try? await Task.sleep(for: .milliseconds(100)) }
+        superseded = false
+        return round == nil
+    }
+
+    /// Everything that can be wrong with a message, apart from a round being busy.
+    public func problem(with draft: Draft, in id: UUID) -> SendProblem? {
+        do { _ = try checked(draft, in: id); return nil } catch { return error }
+    }
+
+    private func checked(_ draft: Draft, in id: UUID) throws(SendProblem) -> (Workspace, String, [UUID]) {
         guard let w = workspace(id) else { throw .unknownProject }
         let text = draft.text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty || draft.quote != nil else { throw .empty }
@@ -311,10 +344,16 @@ public final class RelayEngine {
         var seen = Set<UUID>()
         let to = draft.recipients.filter { r in w.participants.contains { $0.id == r } && seen.insert(r).inserted }
         guard !to.isEmpty else { throw .noRecipients }
-        guard round == nil else { throw .busy }
         if case .discuss = draft.mode, to.count < 2 { throw .needsTwo }
         if draft.quote == nil, let l = lastDraft, l.text == text, l.to == to, Date().timeIntervalSince(l.at) < 3 { throw .duplicate }
         if !draft.allowSecrets, Redactor.containsSecret(text + "\n" + (draft.quote?.text ?? "")) { throw .looksSecret }
+        return (w, text, to)
+    }
+
+    @discardableResult
+    public func send(_ draft: Draft, in id: UUID, fromTelegram: Bool = false, keepAccess: Bool = true) throws(SendProblem) -> UUID {
+        guard round == nil else { throw .busy }
+        let (w, text, to) = try checked(draft, in: id)
         lastDraft = (text, to, Date())
 
         let rid = UUID()
@@ -400,6 +439,7 @@ public final class RelayEngine {
             }
             inbox[id] = []
             guard let reply else { continue }
+            if asksOwner { return .question }
             if reply.phrase != nil { continue }
             if repetition.isRepeat(reply.text) { note(Phrase("round.repeated", participant(id)?.name ?? ""), in: round?.workspaceID); return .repeated }
 
@@ -431,7 +471,7 @@ public final class RelayEngine {
         if !keepAccess, p.access == .work { p.access = .read }
 
         runtime[id, default: .init()].state = .working(since: Date())
-        runtime[id]?.liveText = ""; runtime[id]?.activity = nil
+        runtime[id]?.liveText = ""; runtime[id]?.activity = nil; runtime[id]?.helpers = []
         activeTurns.insert(id)
 
         let (events, sink) = AsyncStream.makeStream(of: TurnEvent.self)
@@ -446,7 +486,8 @@ public final class RelayEngine {
                 if spent > self.turnTimeout { timedOut = true; await a.cancel(); return }
             }
         }
-        let prompt = PromptBuilder.build(for: p.name, others: others, project: w.name.isEmpty ? URL(fileURLWithPath: w.folder).lastPathComponent : w.name, messages: incoming, turn: turn, of: total, lead: lead)
+        let prompt = PromptBuilder.build(for: p.name, others: others, project: w.name.isEmpty ? URL(fileURLWithPath: w.folder).lastPathComponent : w.name, messages: incoming, turn: turn, of: total, lead: lead,
+                                         abilities: lead == nil ? [] : r.plan.compactMap { participant($0) }.map { "\($0.name): \(PromptBuilder.ability($0))" }, helpers: p.usesHelpers)
         let result: Result<TurnResult, RelayError>
         do { result = .success(try await a.run(TurnRequest(prompt: prompt, folder: w.folder, participant: p)) { sink.yield($0) }) }
         catch let e as RelayError { result = .failure(e) }
@@ -457,7 +498,8 @@ public final class RelayEngine {
 
         activeTurns.remove(id)
         approvals.removeAll { $0.participantID == id }
-        runtime[id]?.liveText = ""; runtime[id]?.activity = nil; runtime[id]?.manualPrompt = nil
+        let helpers = state(of: id).helpers
+        runtime[id]?.liveText = ""; runtime[id]?.activity = nil; runtime[id]?.manualPrompt = nil; runtime[id]?.helpers = []
 
         switch result {
         case .failure(let e): return fail(id, p, timedOut ? .timedOut : e, r.id)
@@ -468,10 +510,15 @@ public final class RelayEngine {
                 let total = state(of: id).usage + u
                 runtime[id]?.usage = total
             }
-            let text = String(t.text.trimmingCharacters(in: .whitespacesAndNewlines).prefix(Bounds.maxReplyCharacters))
+            var text = String(t.text.trimmingCharacters(in: .whitespacesAndNewlines).prefix(Bounds.maxReplyCharacters))
+            // The marker is a signal to the app, not part of what the lead has to say.
+            let asks = lead == p.name && text.contains(PromptBuilder.askMarker)
+            if asks { text = text.replacingOccurrences(of: PromptBuilder.askMarker, with: "").trimmingCharacters(in: .whitespacesAndNewlines) }
+            asksOwner = asks && !text.isEmpty
             var m = Message(author: .participant(id), text: text, roundID: r.id)
             m.model = runtime[id]?.reportedModel
             m.blockedActions = t.blockedActions
+            if !helpers.isEmpty { m.helpers = helpers }
             if text.isEmpty { m.phrase = Phrase("reply.empty", p.name) }
             else if text.contains(PromptBuilder.doneMarker), text.count < PromptBuilder.doneMarker.count + 12 { m.phrase = Phrase("reply.done", p.name) }
             update(w.id) {
@@ -486,8 +533,17 @@ public final class RelayEngine {
 
     private func setRefused(_ id: UUID, _ refused: Bool) {
         runtime[id, default: .init()].signInRefused = refused
-        guard let w = round?.workspaceID else { return }
+        guard let w = workspaces.first(where: { $0.participants.contains { $0.id == id } })?.id else { return }
         update(w) { w in if let i = w.participants.firstIndex(where: { $0.id == id }) { w.participants[i].signInRefused = refused ? true : nil } }
+    }
+
+    /// A client has just finished its own sign-in, which counts for every project that uses it.
+    public func signedIn(_ kind: ProviderKind, confirmed: Bool = true) {
+        for p in workspaces.flatMap(\.participants) where p.kind == kind {
+            if confirmed { setRefused(p.id, false) }
+            if case .failed(let f) = state(of: p.id).state, f.key.hasPrefix("error.sign") { runtime[p.id]?.state = .idle }
+        }
+        workspaces.forEach { w in w.participants.filter { $0.kind == kind }.forEach { refresh(w.id, only: $0.id) } }
     }
 
     private func fail(_ id: UUID, _ p: Participant, _ e: RelayError, _ rid: UUID) -> Result<Message, RelayError> {
@@ -502,7 +558,13 @@ public final class RelayEngine {
         if round?.phase != .stopping || e != .cancelled {
             var m = Message(system: e.phrase, roundID: rid)
             m.author = .participant(id)
-            if let w = round?.workspaceID { update(w) { $0.messages.append(m) } }
+            if let w = round?.workspaceID {
+                update(w) {
+                    // Trying again and failing the same way is one problem, not a list of them.
+                    if let last = $0.messages.last, last.author == m.author, last.phrase == m.phrase, last.roundID == rid { $0.messages.removeLast() }
+                    $0.messages.append(m)
+                }
+            }
         }
         reports.append(TurnReport(name: p.name, text: nil, problem: e.phrase))
         return .failure(e)
@@ -518,6 +580,11 @@ public final class RelayEngine {
         case .model(let m): runtime[id]?.reportedModel = m
         case .text(let t):
             if (runtime[id]?.liveText.count ?? 0) < Bounds.maxReplyCharacters { runtime[id]?.liveText += t }
+        case .helper(let hid, let label, let state):
+            var list = self.state(of: id).helpers
+            if let i = list.firstIndex(where: { $0.id == hid }) { list[i].state = state; if let label { list[i].label = String(label.prefix(80)) } }
+            else if list.count < 50 { list.append(Helper(id: hid, label: String((label ?? "").prefix(80)), state: state)) }
+            runtime[id]?.helpers = list
         case .activity(let a): runtime[id]?.activity = String(a.prefix(300))
         case .limits(let l):
             // A later update can omit windows; keep the last ones the client did report.
@@ -539,7 +606,7 @@ public final class RelayEngine {
         for id in r.plan where runtime[id]?.state == .queued { runtime[id]?.state = .idle }
         update(r.workspaceID) { w in
             if let i = w.rounds.firstIndex(where: { $0.id == r.id }) { w.rounds[i].endedAt = Date(); w.rounds[i].outcome = outcome }
-            if r.isDiscussion || outcome == .stopped { w.messages.append(Message(system: Phrase("round.end.\(outcome.rawValue)"), roundID: r.id)) }
+            if !superseded, r.isDiscussion || outcome == .stopped { w.messages.append(Message(system: Phrase("round.end.\(outcome.rawValue)"), roundID: r.id)) }
         }
         held.removeAll()
         round = nil
@@ -599,7 +666,8 @@ public final class RelayEngine {
 
     public func continueRound(_ choice: PauseChoice = .proceed) {
         if choice == .stop { stopRound(); return }
-        if let w = pauseWaiter { pauseWaiter = nil; w.resume(returning: choice) }
+        // The state changes with the press, not a moment later, so a second press cannot get lost.
+        if let w = pauseWaiter { pauseWaiter = nil; round?.phase = .running; w.resume(returning: choice) }
         else if round?.phase == .pausing { round?.phase = .running }
     }
 

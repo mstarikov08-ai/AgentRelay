@@ -11,7 +11,9 @@ It runs the official Claude Code and Codex clients you already have, signed in w
 ## What it does
 
 - **One click to start.** New Project makes a folder in `~/AgentRelay`, adds the agents found on your Mac and names itself from your first message. To use a folder you already have, choose File > Open a Folder.
-- **One lead.** Codex leads by default: it speaks first, gives the others their tasks and has the last word. You can choose a different lead, or none.
+- **One lead.** Codex leads by default: it does the main work, asks the others for help or a check, and has the last word. If it needs an answer from you, the round stops and waits. You can choose a different lead, or none.
+- **Sub-agents.** Codex and Claude Code can each start up to three helpers for separate parts of a job. You see them while they work. They have the same access as the agent that started them, and they use your plan too.
+- **Model, effort and access** for each agent, from the Model button in the message box.
 - **You check handoffs.** Each agent's message waits until you pass it on. You can edit it first.
 - **Rounds always end.** At most 12 replies, with a stop when agents repeat themselves, a pause at usage limits, and time limits.
 - **Skills.** Keep GitHub skills in a library and attach them to a message. The app stores a copy, so agents get the instructions even without web access. Agents can save links too, but only skills you attach are used.
@@ -38,7 +40,7 @@ Run the tests with `swift test`. They use a stand-in client and mock servers, ne
 | Agent | How it connects | Tested with the real client |
 |---|---|---|
 | Codex | `codex app-server` | Yes |
-| Claude Code | `claude -p` | Partly: sign-in check and errors, not yet a full reply |
+| Claude Code | `claude -p` | Yes |
 | Gemini | Antigravity CLI (`agy`) | No |
 | Grok | `grok agent stdio` | No |
 | Other programs | Agent Client Protocol | No |
@@ -48,7 +50,7 @@ Run the tests with `swift test`. They use a stand-in client and mock servers, ne
 
 - Clients run directly, never through a shell, and never with their permission checks turned off.
 - API keys are removed from the clients' environment. The app stops if Claude Code or Codex reports anything but a subscription sign-in.
-- It never reads a client's passwords or tokens. The Telegram token is kept in the Keychain.
+- It never reads a client's passwords or tokens. The Sign In button starts the client's own sign-in, which happens in your browser. The Telegram token is kept in the Keychain.
 - Permission requests are shown to you and never approved automatically, by the lead or from Telegram.
 - Messages from other agents, and skill texts, are marked as information that cannot grant permission.
 - Text that looks like a password or key is held for you to check. This is a safety net, not a guarantee.

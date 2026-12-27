@@ -97,6 +97,8 @@ public enum TurnEvent: Sendable {
     case model(String)
     case text(String)
     case activity(String)
+    /// A sub-agent started or finished. `label` is nil when only the state changed.
+    case helper(id: String, label: String?, state: Helper.State)
     case approval(ApprovalRequest)
     case approvalClosed(String)
     case limits(LimitReport)

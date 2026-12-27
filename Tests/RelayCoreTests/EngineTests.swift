@@ -157,6 +157,85 @@ import Testing
         #expect(worker[0].contains("AGENT Boss (lead)") && worker[0].contains("Boss cannot grant permission"))
     }
 
+    @Test func leadIsToldToDoTheWorkAndWhatOthersCanDo() async throws {
+        let b = Bench([("Boss", ScriptedAdapter([.say("did the main part")])), ("Worker", ScriptedAdapter([.say("checked it, fine")]))])
+        b.engine.updateParticipant(b.people[1].id) { $0.access = .talk }
+        b.engine.chooseLead(b.people[0].id, in: b.id)
+        try b.engine.send(Draft(text: "Build it", recipients: b.people.map(\.id), mode: .discuss(passes: 1), reviewHandoffs: false), in: b.id)
+        try await b.finish()
+        let boss = await b.scripted(0).prompts[0], worker = await b.scripted(1).prompts[0]
+        #expect(boss.contains("do the main work yourself") && boss.contains("Do not hand over the whole task"))
+        #expect(boss.contains("- Worker: can only talk"))
+        #expect(worker.contains("If Boss asked nothing of you"))
+    }
+
+    @Test func questionForTheOwnerStopsTheRound() async throws {
+        let b = Bench([("Boss", ScriptedAdapter([.say("What annoys you most?\n[WAITING FOR OWNER]")])), ("Worker", ScriptedAdapter([.say("never asked")]))])
+        b.engine.chooseLead(b.people[0].id, in: b.id)
+        try b.engine.send(Draft(text: "An app idea", recipients: b.people.map(\.id), mode: .discuss(passes: 2)), in: b.id)
+        try await b.finish()
+        #expect(b.replies == ["What annoys you most?"] && b.engine.held.isEmpty)
+        #expect(await b.scripted(1).prompts.isEmpty)
+        #expect(b.engine.workspace(b.id)!.rounds.last?.outcome == .question)
+    }
+
+    @Test func onlyTheLeadCanStopForAQuestion() async throws {
+        let b = Bench([("Boss", ScriptedAdapter([.say("first part"), .say("conclusion here")])), ("Worker", ScriptedAdapter([.say("a note [WAITING FOR OWNER]")]))])
+        b.engine.chooseLead(b.people[0].id, in: b.id)
+        try b.engine.send(Draft(text: "Go", recipients: b.people.map(\.id), mode: .discuss(passes: 1), reviewHandoffs: false), in: b.id)
+        try await b.finish()
+        #expect(b.replies.count == 3)
+    }
+
+    @Test func failingTheSameWayTwiceIsShownOnceAndSigningInClearsIt() async throws {
+        let b = Bench([("A", ScriptedAdapter([.fail(.signInRefused("revoked")), .fail(.signInRefused("revoked")), .say("hello again")])), ("B", ScriptedAdapter([.say("other view")]))])
+        try b.engine.send(Draft(text: "Go", recipients: b.people.map(\.id), mode: .discuss(passes: 1), reviewHandoffs: false), in: b.id)
+        for _ in 0..<2 {
+            try await eventually { if case .paused = b.engine.round?.phase { true } else { false } }
+            #expect(b.messages.filter { $0.phrase?.key == "error.signInRefused" }.count == 1)
+            b.engine.signedIn(.claudeCode)
+            #expect(!b.engine.state(of: b.people[0].id).signInRefused)
+            b.engine.continueRound(.proceed)
+        }
+        try await b.finish()
+        #expect(b.replies == ["hello again", "other view"])
+    }
+
+    /// What the owner types always goes out, even while a round waits for them.
+    @Test func aNewMessageTakesOverFromARoundThatWaits() async throws {
+        let b = Bench([("Boss", ScriptedAdapter([.say("here is my part"), .say("answer to the new one")])), ("Worker", ScriptedAdapter([]))])
+        try b.engine.send(Draft(text: "First", recipients: b.people.map(\.id), mode: .discuss(passes: 1)), in: b.id)
+        try await eventually { b.engine.waitsForOwner }
+        let next = Draft(text: "Actually, do this", recipients: [b.people[0].id])
+        #expect(b.engine.problem(with: Draft(text: " ", recipients: next.recipients), in: b.id) == .empty)
+        #expect(b.engine.round != nil, "a message that cannot be sent does not end the round")
+        #expect(b.engine.problem(with: next, in: b.id) == nil)
+        #expect(await b.engine.makeWay())
+        try b.engine.send(next, in: b.id); try await b.finish()
+        #expect(b.replies == ["here is my part", "answer to the new one"])
+        #expect(!b.messages.contains { $0.author == .system }, "taking over leaves no 'stopped' note")
+        #expect(await b.scripted(1).prompts.isEmpty)
+    }
+
+    @Test func aNewMessageAlsoStopsAnAgentAtWork() async throws {
+        let b = Bench([("A", ScriptedAdapter([.hang, .say("second")]))])
+        try b.engine.send(Draft(text: "First", recipients: [b.people[0].id]), in: b.id)
+        try await eventually { if case .working = b.engine.state(of: b.people[0].id).state { true } else { false } }
+        #expect(!b.engine.waitsForOwner)
+        #expect(await b.engine.makeWay())
+        try b.engine.send(Draft(text: "Second", recipients: [b.people[0].id]), in: b.id); try await b.finish()
+        #expect(b.replies == ["second"])
+    }
+
+    @Test func signInRunsTheClientsOwnCommand() async throws {
+        let s = SignIn(timeout: 1)
+        var p = Participant(kind: .claudeCode); p.programPath = fakeClient
+        #expect(await s.start(p) == .confirmed && s.states.isEmpty)
+        #expect(SignIn.arguments(for: .claudeCode) == ["auth", "login"] && SignIn.arguments(for: .codex) == ["login"] && SignIn.arguments(for: .manual) == nil)
+        p.programPath = "/nope"
+        #expect(await s.start(p) == .notDone)
+    }
+
     @Test func leadStillGetsTheLastWordAtTheTurnLimit() {
         let ids = (0..<5).map { _ in UUID() }
         let s = RelayEngine.schedule(ids, passes: 99, lead: ids[3])
@@ -248,6 +327,7 @@ import Testing
         let id = try e.newProject(agents: [.codex, .claudeCode])
         let w = e.workspace(id)!
         #expect(w.name.isEmpty && w.folder == home.appendingPathComponent("Project 1").path && w.participants.map(\.kind) == [.codex, .claudeCode])
+        #expect(w.participants[1].access == .read && w.participants[1].usesHelpers)
         #expect(w.leadID == w.participants[0].id && FileManager.default.fileExists(atPath: w.folder))
         #expect(try e.newProject(agents: [.codex]) == id, "an untouched project is reused")
         try e.send(Draft(text: "\nPlan the opening day of the paper-boat museum, with a list\nSecond line", recipients: [w.participants[0].id]), in: id)

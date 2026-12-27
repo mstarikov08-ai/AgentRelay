@@ -35,7 +35,7 @@ struct L10nTests {
             #expect(en[k] != nil || en["\(k).many"] != nil, "missing \(k)")
         }
         let families: [String] = MessageKind.allCases.map { "kind.\($0)" } + TaskStatus.allCases.map { "task.\($0)" }
-            + ["finished", "stopped", "repeated", "turnLimit", "failed"].flatMap { ["outcome.\($0)", "round.end.\($0)"] }
+            + ["finished", "stopped", "repeated", "turnLimit", "failed", "question"].flatMap { ["outcome.\($0)", "round.end.\($0)"] }
             + ["empty", "tooLong", "noRecipients", "busy", "duplicate", "looksSecret", "needsTwo", "unknownProject"].map { "send.\($0)" }
             + ProviderKind.allCases.flatMap { k in k.accessLevels.filter { $0 != .none }.map { "access.\($0).\(k == .codex ? "codex" : k == .claudeCode ? "claude" : "other")" } }
         for k in families { #expect(en[k] != nil, "missing \(k)") }

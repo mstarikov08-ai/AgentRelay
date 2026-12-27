@@ -143,11 +143,9 @@ struct NotchView: View {
         guard let w = model.engine.workspace(model.engine.round?.workspaceID) else { return [] }
         return w.participants.filter { if case .working = model.engine.state(of: $0.id).state { true } else { false } }
     }
-    private var needsOwner: Bool {
-        let e = model.engine
-        if case .paused = e.round?.phase { return true }
-        return !e.held.isEmpty || !e.approvals.isEmpty || (e.round?.plan.contains { e.state(of: $0).manualPrompt != nil } ?? false)
-    }
+    /// Sub-agents count as agents at work.
+    private var helpersAtWork: Int { running.reduce(0) { $0 + model.engine.state(of: $1.id).helpersAtWork } }
+    private var needsOwner: Bool { model.engine.waitsForOwner }
 
     var body: some View {
         let live = model.engine.round != nil
@@ -170,7 +168,7 @@ struct NotchView: View {
         HStack(spacing: 0) {
             if live { ring.frame(width: Self.wing) }
             Color.clear.frame(width: state.notch.width - (live ? 0 : 2))
-            if live { Text(verbatim: "\(running.count)").font(.system(size: 13, weight: .semibold, design: .rounded)).monospacedDigit().foregroundStyle(.white).contentTransition(.numericText()).frame(width: Self.wing) }
+            if live { Text(verbatim: "\(running.count + helpersAtWork)").font(.system(size: 13, weight: .semibold, design: .rounded)).monospacedDigit().foregroundStyle(.white).contentTransition(.numericText()).frame(width: Self.wing) }
         }
         .frame(height: state.notch.height)
         .accessibilityElement(children: .ignore).accessibilityLabel(counted)
@@ -182,7 +180,8 @@ struct NotchView: View {
     }
     private var counted: String {
         let all = Self.project?.participants.count ?? 0
-        return running.isEmpty ? L.t("notch.idle", "\(all)") : L.t("notch.running", "\(running.count)", "\(all)")
+        if running.isEmpty { return L.t("notch.idle", "\(all)") }
+        return L.t("notch.running", "\(running.count)", "\(all)") + (helpersAtWork > 0 ? " + \(helpersAtWork)" : "")
     }
 
     // MARK: Open
@@ -253,7 +252,7 @@ struct NotchView: View {
             }
         } else if let p = running.first {
             let text = e.state(of: p.id).liveText
-            Text(verbatim: text.isEmpty ? L.t("round.working", running.map(\.name).joined(separator: ", ")) : "\(p.name): \(text.suffix(160))")
+            Text(verbatim: helpersAtWork > 0 ? "\(p.name): \(L.n("helper.working", helpersAtWork))" : text.isEmpty ? L.t("round.working", running.map(\.name).joined(separator: ", ")) : "\(p.name): \(text.suffix(160))")
                 .font(.system(size: 12)).foregroundStyle(.white.opacity(0.7)).lineLimit(2).truncationMode(.head).frame(maxWidth: .infinity, alignment: .leading)
         } else if let m = w.messages.last(where: { if case .participant = $0.author { $0.phrase == nil } else { false } }), case .participant(let id) = m.author {
             Text(verbatim: "\(e.participant(id)?.name ?? ""): \(m.text)").font(.system(size: 12)).foregroundStyle(.white.opacity(0.7)).lineLimit(2).frame(maxWidth: .infinity, alignment: .leading)
@@ -262,8 +261,8 @@ struct NotchView: View {
 
     private func message(_ w: Workspace) -> some View {
         let text = Binding(get: { model.draft(for: w).text }, set: { v in var d = model.draft(for: w); d.text = v; model.drafts[w.id] = d; state.problem = nil })
-        let stops = model.engine.round != nil
-        let ready = stops || !text.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let written = !text.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let stops = model.engine.round != nil && !written, ready = stops || written
         return VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 8) {
                 TextField(L.t("notch.message"), text: text, prompt: Text(L.t("notch.message")).foregroundStyle(.white.opacity(0.45))).textFieldStyle(.plain).font(.system(size: 13.5)).focused($focused).onSubmit { send(w) }
@@ -278,7 +277,7 @@ struct NotchView: View {
 
     /// Always goes to everyone in the project, whatever is ticked in the main window.
     private func send(_ w: Workspace) {
-        guard model.engine.round == nil else { return }
+        guard !model.draft(for: w).text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
         let before = model.draft(for: w).recipients
         var d = model.draft(for: w); d.recipients = nil; model.drafts[w.id] = d
         Task {

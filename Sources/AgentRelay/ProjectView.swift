@@ -48,7 +48,8 @@ struct Transcript: View {
                         ForEach(live, id: \.0.id) { p, text in
                             AgentRow(participant: p, busy: true) {
                                 Text(verbatim: p.name).font(.system(size: 13, weight: .semibold))
-                                Text(verbatim: text).font(.system(size: 14)).lineSpacing(3.5)
+                                HelperList(helpers: e.state(of: p.id).helpers)
+                                if !text.isEmpty { Text(verbatim: text).font(.system(size: 14)).lineSpacing(3.5) }
                             }
                         }
                         ForEach(e.approvals.filter { $0.workspaceID == workspace.id }) { a in AgentRow(participant: e.participant(a.participantID)) { ApprovalCard(approval: a) } }
@@ -81,7 +82,7 @@ struct Transcript: View {
     private var live: [(Participant, String)] {
         workspace.participants.compactMap { p in
             let t = model.engine.state(of: p.id).liveText
-            return t.isEmpty ? nil : (p, t)
+            return t.isEmpty && model.engine.state(of: p.id).helpers.isEmpty ? nil : (p, t)
         }
     }
     private var empty: some View {
@@ -148,6 +149,10 @@ struct MessageRow: View {
             if let held { HandoffCard(item: held).padding(.top, 3) }
             else if let p = message.phrase { Text(L.t(p)).font(.system(size: 13.5)).foregroundStyle(Tone.soft).textSelection(.enabled).fixedSize(horizontal: false, vertical: true) }
             else if !message.text.isEmpty { Text(styled).font(.system(size: 14)).lineSpacing(3.5).textSelection(.enabled).fixedSize(horizontal: false, vertical: true) }
+            if let s = sender, message.phrase?.key.hasPrefix("error.sign") == true, model.engine.round == nil, model.engine.state(of: s.id).signInRefused, workspace.messages.last(where: { $0.author == message.author })?.id == message.id {
+                SignInBox(participant: s).padding(.top, 4)
+            }
+            if let h = message.helpers { HelperSummary(helpers: h) }
             if !message.blockedActions.isEmpty {
                 ActionCard(title: L.t("message.blocked")) {
                     Verbatim(text: message.blockedActions.joined(separator: "\n"))
@@ -199,6 +204,47 @@ struct MessageRow: View {
         var d = model.drafts[workspace.id] ?? ComposerDraft()
         d.quote = Quote(from: s.name, text: message.text); d.recipients = [p.id]; d.kind = .handoff; d.discuss = false
         model.drafts[workspace.id] = d
+    }
+}
+
+/// Sub-agents while they work.
+struct HelperList: View {
+    var helpers: [Helper]
+    var body: some View {
+        if !helpers.isEmpty {
+            VStack(alignment: .leading, spacing: 6) {
+                ForEach(helpers) { h in
+                    HStack(spacing: 8) {
+                        Group {
+                            switch h.state {
+                            case .working: ProgressView().controlSize(.mini)
+                            case .done: Image(systemName: "checkmark").foregroundStyle(Tone.good)
+                            case .failed: Image(systemName: "xmark").foregroundStyle(Tone.alarm)
+                            }
+                        }.font(.system(size: 10.5, weight: .bold)).frame(width: 14).accessibilityHidden(true)
+                        Text(verbatim: h.label.isEmpty ? L.t("helper.one") : h.label).font(.system(size: 12.5)).lineLimit(1)
+                    }.accessibilityElement(children: .combine).accessibilityValue(L.t("helper.\(h.state.rawValue)"))
+                }
+            }.padding(.horizontal, 12).padding(.vertical, 9).background(Tone.raised, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        }
+    }
+}
+
+/// Sub-agents afterwards: a count, and the list on request.
+struct HelperSummary: View {
+    var helpers: [Helper]
+    @State private var open = false
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Button { open.toggle() } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: "person.2.fill").font(.system(size: 10))
+                    Text(L.n("helper.used", helpers.count))
+                    Image(systemName: open ? "chevron.up" : "chevron.down").font(.system(size: 8, weight: .bold))
+                }.font(.system(size: 12, weight: .medium)).foregroundStyle(Tone.soft).contentShape(Rectangle())
+            }.buttonStyle(.plain)
+            if open { HelperList(helpers: helpers) }
+        }.padding(.top, 2)
     }
 }
 
@@ -260,6 +306,39 @@ struct ContinueButton: View {
                 NSWorkspace.shared.open(URL(fileURLWithPath: "/System/Applications/Utilities/Terminal.app"))
             }.buttonStyle(QuietButton())
             Note(L.t(note))
+        }
+    }
+}
+
+/// Signs in to a client from here. The page opens in the browser; the client keeps the result.
+struct SignInBox: View {
+    @Environment(AppModel.self) private var model
+    var participant: Participant
+    var body: some View {
+        let state = model.signIn.states[participant.kind]
+        VStack(alignment: .leading, spacing: 8) {
+            if state == .waiting {
+                HStack(spacing: 9) {
+                    ProgressView().controlSize(.small)
+                    Text(L.t("signIn.waiting")).font(.system(size: 13, weight: .medium)).fixedSize(horizontal: false, vertical: true)
+                    Button(L.t("common.cancel")) { model.signIn.cancel(participant.kind) }.buttonStyle(QuietButton())
+                }
+            } else { Button(L.t("signIn.start", participant.name)) { model.signIn(participant) }.buttonStyle(PrimaryButton()) }
+            if case .failed(let why) = state {
+                Text(why.isEmpty ? L.t("signIn.failed") : L.t("signIn.failedWhy", why)).font(.system(size: 12.5)).foregroundStyle(Tone.alarm).fixedSize(horizontal: false, vertical: true)
+                if let c = signInCommand(participant) { ContinueButton(command: c, title: "signIn.terminal", note: "signIn.note") }
+            } else { Note(L.t("signIn.private")) }
+        }
+    }
+}
+
+/// Buttons in a row, or stacked when the row would cut one off.
+struct Choices<Content: View>: View {
+    @ViewBuilder var content: Content
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 8) { content }.fixedSize()
+            VStack(alignment: .leading, spacing: 8) { content }
         }
     }
 }
@@ -334,14 +413,16 @@ struct PausedCard: View {
         ActionCard(title: participant.map { L.t("paused.titleFor", $0.name) } ?? L.t("paused.title")) {
             // A participant's problem is already in its own message just above.
             if participant == nil { Text(L.t(reason)).font(.system(size: 13)).fixedSize(horizontal: false, vertical: true) }
-            if reason.key.hasPrefix("error.sign"), let c = participant.flatMap(signInCommand) { ContinueButton(command: c, title: "signIn.button", note: "signIn.note") }
-            HStack {
-                Button(L.t(participant == nil ? "paused.continue" : "paused.retry")) { model.engine.continueRound(.proceed) }.buttonStyle(PrimaryButton())
+            let signsIn = reason.key.hasPrefix("error.sign") && participant.map { SignIn.arguments(for: $0.kind) != nil } == true
+            if signsIn, let participant { SignInBox(participant: participant) }
+            Choices {
+                if signsIn { retry.buttonStyle(QuietButton()) } else { retry.buttonStyle(PrimaryButton()) }
                 if let participant { Button(L.t("paused.skip", participant.name)) { model.engine.continueRound(.skip) }.buttonStyle(QuietButton()) }
                 Button(L.t("round.stop")) { model.engine.continueRound(.stop) }.buttonStyle(QuietButton())
             }
         }
     }
+    private var retry: some View { Button(L.t(participant == nil ? "paused.continue" : "paused.retry")) { model.engine.continueRound(.proceed) } }
 }
 
 // MARK: Message box
@@ -379,7 +460,13 @@ struct Composer: View {
                     ScrollView(.horizontal, showsIndicators: false) { HStack(spacing: 6) { ForEach(attached) { s in SkillChip(name: s.name) { d.wrappedValue.skills.removeAll { $0 == s.id } } } } }
                 }
                 TextField(L.t("composer.placeholder"), text: d.text, prompt: Text(L.t("composer.placeholder")).foregroundStyle(Tone.soft), axis: .vertical)
-                    .textFieldStyle(.plain).font(.system(size: 14.5)).lineSpacing(2).lineLimit(1...9).focused($focused).onSubmit { send() }.padding(.horizontal, 4)
+                    .textFieldStyle(.plain).font(.system(size: 14.5)).lineSpacing(2).lineLimit(1...9).focused($focused).padding(.horizontal, 4)
+                    // Return sends; Shift or Option with Return starts a new line.
+                    .onKeyPress(keys: [.return], phases: .down) { k in
+                        guard k.modifiers.isDisjoint(with: [.shift, .option]) else { return .ignored }
+                        send(); return .handled
+                    }
+                    .onSubmit { send() }
                 ViewThatFits(in: .horizontal) { controls(d, compact: false); controls(d, compact: true) }
             }
             .padding(12).glass(22)
@@ -400,6 +487,7 @@ struct Composer: View {
     private func controls(_ d: Binding<ComposerDraft>, compact: Bool) -> some View {
         HStack(spacing: 7) {
             HStack(spacing: 5) { ForEach(workspace.participants) { recipient($0) } }.padding(.trailing, 4)
+            ModelMenu(workspace: workspace)
             Menu {
                 Picker(L.t("composer.mode"), selection: d.discuss) { Text(L.t("composer.discuss")).tag(true); Text(L.t("composer.ask")).tag(false) }.pickerStyle(.inline)
                 if d.wrappedValue.discuss { Picker(L.t("composer.length"), selection: d.passes) { ForEach(1...Bounds.maxPasses, id: \.self) { Text(L.n("composer.passes", $0)).tag($0) } }.pickerStyle(.inline) }
@@ -443,7 +531,8 @@ struct Composer: View {
             .buttonStyle(.plain).help(L.t(on ? "composer.leaveOut" : "composer.include", p.name)).accessibilityLabel(Text(verbatim: p.name)).accessibilityAddTraits(on ? .isSelected : [])
     }
     private var sendButton: some View {
-        let stops = model.engine.round != nil
+        // With something written, the button always sends it. Only an empty box offers Stop.
+        let stops = model.engine.round != nil && !canSend && !preparing
         return Button { if stops { model.engine.stopRound() } else { send() } } label: {
             Group { if preparing { ProgressView().controlSize(.mini) } else { Image(systemName: stops ? "stop.fill" : "arrow.up").font(.system(size: stops ? 11 : 14, weight: .bold)) } }
                 .foregroundStyle(stops || canSend ? Tone.inkText : Tone.soft).frame(width: 30, height: 30).background(stops || canSend ? Tone.ink : Tone.control, in: Circle()).contentShape(Circle())
@@ -464,11 +553,58 @@ struct Composer: View {
     }
 
     private func send(allowSecrets: Bool = false) {
-        guard canSend, model.engine.round == nil else { return }
+        guard canSend else { return }
         preparing = true
         Task {
             problem = await model.send(in: workspace, allowSecrets: allowSecrets)
             preparing = false
+        }
+    }
+}
+
+/// Model, effort and access for each agent, one click from the message box. Its label never collapses.
+struct ModelMenu: View {
+    @Environment(AppModel.self) private var model
+    var workspace: Workspace
+    var body: some View {
+        let people = workspace.participants.filter { $0.kind != .manual }
+        if !people.isEmpty {
+            Menu {
+                ForEach(people) { p in
+                    let r = model.engine.state(of: p.id), models = r.probe.models
+                    let current = models.first { $0.id == p.model }
+                    Menu {
+                        if p.kind.supportsModelChoice, !models.isEmpty {
+                            Picker(L.t("participant.model"), selection: Binding(get: { p.model }, set: { model.setModel($0, for: p) })) {
+                                Text(L.t("participant.defaultModel")).tag(String?.none)
+                                ForEach(models) { Text(verbatim: $0.name).tag(String?.some($0.id)) }
+                            }.pickerStyle(.inline)
+                            let efforts = (current ?? models.first { $0.isDefault } ?? models.first)?.efforts ?? []
+                            if !efforts.isEmpty {
+                                Picker(L.t("participant.effort"), selection: Binding(get: { p.effort }, set: { v in model.engine.updateParticipant(p.id) { $0.effort = v } })) {
+                                    Text(L.t("participant.defaultEffort")).tag(String?.none)
+                                    ForEach(efforts, id: \.self) { Text(verbatim: $0).tag(String?.some($0)) }
+                                }
+                            }
+                        }
+                        if p.kind == .codex || p.kind == .claudeCode {
+                            Toggle(L.t("helper.toggle"), isOn: Binding(get: { p.usesHelpers }, set: { v in model.engine.updateParticipant(p.id) { $0.helpers = v } })).disabled(!p.canUseHelpers)
+                            if !p.canUseHelpers { Text(L.t("helper.needsRead")) }
+                        }
+                        Picker(L.t("participant.access"), selection: Binding(get: { p.access }, set: { v in model.engine.updateParticipant(p.id) { $0.access = v } })) {
+                            ForEach(p.kind.accessLevels, id: \.self) { Text($0.title).tag($0) }
+                        }
+                    } label: { Text(verbatim: "\(p.name): \(current?.name ?? L.t("participant.defaultModel"))") }
+                }
+            } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: "cpu").font(.system(size: 11.5, weight: .medium))
+                    Text(L.t("composer.model")).font(.system(size: 12, weight: .medium)).lineLimit(1).fixedSize()
+                    Image(systemName: "chevron.down").font(.system(size: 8, weight: .bold))
+                }.foregroundStyle(Tone.ink).padding(.horizontal, 10).frame(height: 28).background(Tone.control, in: Capsule()).contentShape(Capsule())
+                    .accessibilityElement(children: .ignore).accessibilityLabel(L.t("composer.modelHelp"))
+            }
+            .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize().help(L.t("composer.modelHelp")).accessibilityLabel(L.t("composer.modelHelp"))
         }
     }
 }

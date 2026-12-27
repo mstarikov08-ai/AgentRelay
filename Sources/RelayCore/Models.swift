@@ -65,6 +65,8 @@ public struct Participant: Codable, Identifiable, Hashable, Sendable {
     public var colorIndex: Int = 0
     /// Kept across restarts, so a refused sign-in is never shown as connected again by mistake.
     public var signInRefused: Bool?
+    /// Whether it may start sub-agents. Unset means yes.
+    public var helpers: Bool?
 
     public init(kind: ProviderKind, name: String? = nil, colorIndex: Int = 0) {
         self.kind = kind
@@ -72,6 +74,19 @@ public struct Participant: Codable, Identifiable, Hashable, Sendable {
         self.access = kind.accessLevels[0]
         self.colorIndex = colorIndex
     }
+}
+
+extension Participant {
+    /// Both clients document sub-agents. Claude Code needs at least one tool for it, so not on "Talk only".
+    public var canUseHelpers: Bool { kind == .codex || (kind == .claudeCode && access != .talk) }
+    public var usesHelpers: Bool { canUseHelpers && helpers != false }
+}
+
+/// A sub-agent started by one of the agents. It inherits that agent's limits.
+public struct Helper: Codable, Identifiable, Hashable, Sendable {
+    public enum State: String, Codable, Sendable { case working, done, failed }
+    public var id: String, label: String, state: State
+    public init(id: String, label: String, state: State = .working) { self.id = id; self.label = label; self.state = state }
 }
 
 public enum MessageKind: String, Codable, Sendable, CaseIterable {
@@ -112,6 +127,7 @@ public struct Message: Codable, Identifiable, Hashable, Sendable {
     public var model: String?
     public var blockedActions: [String] = []
     public var quote: Quote?
+    public var helpers: [Helper]?
     /// Skills attached by the owner. The text itself stays in the library.
     public var skills: [SkillUse]?
 
@@ -134,7 +150,7 @@ public struct WorkTask: Codable, Identifiable, Hashable, Sendable {
     public init(title: String, assignee: UUID? = nil) { self.title = title; self.assignee = assignee }
 }
 
-public enum RoundOutcome: String, Codable, Sendable { case finished, stopped, repeated, turnLimit, failed }
+public enum RoundOutcome: String, Codable, Sendable { case finished, stopped, repeated, turnLimit, failed, question }
 
 public struct RoundRecord: Codable, Identifiable, Hashable, Sendable {
     public var id: UUID
@@ -188,6 +204,7 @@ public enum Bounds {
     public static let maxReplyCharacters = 200_000
     public static let maxMessagesKept = 2_000
     public static let concurrentAgents = 3
+    public static let helpers = 3
     public static let turnTimeout: TimeInterval = 15 * 60
 }
 

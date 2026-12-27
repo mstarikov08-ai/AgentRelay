@@ -13,6 +13,7 @@ final class AppModel {
     let engine: RelayEngine
     let telegram: TelegramInbox
     let skills: SkillLibrary
+    let signIn = SignIn()
     var place: Place? { didSet { if case .project(let id) = place { lastProject = id } } }
     /// The project the notch panel writes to.
     var lastProject: UUID?
@@ -48,11 +49,33 @@ final class AppModel {
         let used = await skills.prepare(d.skills)
         var out = Draft(text: d.text, kind: d.kind, recipients: to, mode: d.discuss && to.count > 1 ? .discuss(passes: d.passes) : .ask, reviewHandoffs: d.review, allowSecrets: allowSecrets, quote: d.quote)
         out.skills = used
+        if let wrong = engine.problem(with: out, in: w.id) { return wrong }
+        if let r = engine.round {
+            // A round that waits for the owner gives way. One at work elsewhere is not cut off unasked.
+            guard r.workspaceID == w.id || engine.waitsForOwner else { return .busy }
+            guard await engine.makeWay() else { return .busy }
+        }
         do { try engine.send(out, in: w.id) } catch { return error }
         var next = drafts[w.id] ?? d
         next.text = ""; next.quote = nil; next.kind = .note; next.skills = []
         drafts[w.id] = next
         return nil
+    }
+
+    /// Signs in, then carries on a round that was waiting for exactly this.
+    func signIn(_ p: Participant) {
+        Task {
+            let outcome = await signIn.start(p)
+            guard outcome != .notDone else { return }
+            engine.signedIn(p.kind, confirmed: outcome == .confirmed)
+            NSApp.activate()
+            if case .paused(let why, let id?) = engine.round?.phase, why.key.hasPrefix("error.sign"), engine.participant(id)?.kind == p.kind { engine.continueRound(.proceed) }
+        }
+    }
+
+    func setModel(_ m: String?, for p: Participant) {
+        let efforts = (engine.state(of: p.id).probe.models.first { $0.id == m })?.efforts ?? []
+        engine.updateParticipant(p.id) { $0.model = m; if let e = $0.effort, m != nil, !efforts.contains(e) { $0.effort = nil } }
     }
 
     private var found: [ProviderKind] { [.codex, .claudeCode, .antigravity, .grok].filter { ClientLocator.find($0) != nil } }

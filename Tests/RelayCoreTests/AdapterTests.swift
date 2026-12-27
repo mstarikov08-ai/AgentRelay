@@ -10,6 +10,7 @@ struct AdapterTests {
         var all: [TurnEvent] { lock.withLock { items } }
         var text: String { all.compactMap { if case .text(let t) = $0 { t } else { nil } }.joined() }
         var approval: ApprovalRequest? { all.compactMap { if case .approval(let a) = $0 { a } else { nil } }.first }
+        var helpers: [String] { all.compactMap { if case .helper(let i, let l, let s) = $0 { "\(i) \(l ?? "-") \(s)" } else { nil } } }
         var limits: LimitReport? { all.compactMap { if case .limits(let l) = $0 { l } else { nil } }.last }
     }
     func participant(_ k: ProviderKind, _ access: AccessLevel? = nil) -> Participant {
@@ -117,6 +118,36 @@ struct AdapterTests {
         await #expect(throws: RelayError.cancelled) { try await t.value }
         #expect(d.log.contains("call turn/interrupt"))
         await a.shutdown()
+    }
+
+    // MARK: Sub-agents
+
+    @Test func claudeSubAgentsAreShownAndBoundByTheSameLimits() async throws {
+        let d = TempDir(); d.scenario("helpers"); let e = Events()
+        _ = try await ClaudeAdapter(programPath: fakeClient).run(request(d, participant(.claudeCode, .read)), emit: e.add)
+        #expect(e.helpers == ["t1 Read the notes working", "t2 Check the plan working", "t1 - done", "t2 - failed"])
+        #expect(d.log.contains("Read,Grep,Glob,Task") && d.log.contains("--disallowedTools\u{1f}Bash,Edit,Write"))
+        #expect(d.log.contains("CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH"))
+        // "Talk only" stays without any tool, so without sub-agents too.
+        #expect(!participant(.claudeCode, .talk).usesHelpers && !ClaudeAdapter.arguments(for: participant(.claudeCode, .talk), newSession: "x").contains { $0.contains("Task") })
+        var off = participant(.claudeCode, .read); off.helpers = false
+        #expect(!ClaudeAdapter.arguments(for: off, newSession: "x").contains { $0.contains("Task") })
+    }
+    @Test func codexSubAgentsAreShownStoppedAndKeptOutOfTheReply() async throws {
+        let d = TempDir(); d.scenario("helpers")
+        let a = CodexAdapter(programPath: fakeClient), e = Events()
+        let r = try await a.run(request(d, participant(.codex)), emit: e.add)
+        #expect(e.helpers == ["h1 part_h1 working", "h2 part_h2 working", "h1 - done"])
+        #expect(r.text == "Hi from fake codex" && !e.text.contains("SECRET"))
+        #expect(r.usage?.input == 60, "what sub-agents use is counted too")
+        #expect(d.log.contains("interrupt h2") && !d.log.contains("interrupt h1"), "one still running is stopped")
+        #expect(d.log.contains("agents=1"))
+        await a.shutdown()
+        let d2 = TempDir(), b = CodexAdapter(programPath: fakeClient)
+        var off = participant(.codex); off.helpers = false
+        _ = try await b.run(request(d2, off), emit: { _ in })
+        #expect(d2.log.contains("agents=0"))
+        await b.shutdown()
     }
 
     // MARK: Grok, ACP, Antigravity

@@ -26,7 +26,7 @@ struct AgentBar: View {
         let leads = workspace.leadID == p.id
         let busy = if case .working = r.state { true } else { false }
         // Calm agents show what they run; anything else shows what is going on.
-        let line = s.mood == .good ? details(p, r) : (busy ? r.activity : nil) ?? s.text
+        let line = s.mood == .good ? details(p, r) : busy && r.helpersAtWork > 0 ? L.n("helper.working", r.helpersAtWork) : (busy ? r.activity : nil) ?? s.text
         return Button { editing = p.id } label: {
             HStack(spacing: 9) {
                 Avatar(name: p.name, color: color, size: busy ? 22 : 28).frame(width: 28, height: 28)
@@ -39,6 +39,7 @@ struct AgentBar: View {
                     }
                     Text(verbatim: line).font(.system(size: 11)).foregroundStyle(s.mood == .yours ? Tone.waiting : s.mood == .wrong ? Tone.alarm : Tone.soft).lineLimit(1).truncationMode(.middle)
                 }.frame(maxWidth: 210, alignment: .leading).fixedSize()
+                Image(systemName: "chevron.down").font(.system(size: 8, weight: .bold)).foregroundStyle(Tone.soft)
             }
             .padding(.leading, 8).padding(.trailing, 13).frame(height: 42).background(Tone.raised, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
             .contentShape(Rectangle())
@@ -104,7 +105,7 @@ struct RoundPill: View {
         case .pausing: return L.t("round.pausing")
         case .paused: return L.t("paused.title")
         case .running:
-            if !e.held.isEmpty || !e.approvals.isEmpty || round.plan.contains(where: { e.state(of: $0).manualPrompt != nil }) { return L.t("round.withYou") }
+            if e.waitsForOwner { return L.t("round.withYou") }
             let busy = round.plan.filter { if case .working = e.state(of: $0).state { true } else { false } }.compactMap { e.participant($0)?.name }
             return busy.isEmpty ? L.t("round.progress", "\(max(1, round.turn))", "\(round.totalTurns)") : L.t("round.working", busy.joined(separator: ", "))
         }

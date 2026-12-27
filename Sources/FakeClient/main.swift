@@ -25,6 +25,14 @@ log("env " + ProcessInfo.processInfo.environment.keys.sorted().joined(separator:
 
 if args == ["--version"] { print("9.9.9 (fake \(program))"); exit(0) }
 
+// MARK: sign-in
+if args == ["auth", "login"] || args == ["login"] {
+    print("https://example.invalid/one-time-address")
+    if scenario == "loginfails" { FileHandle.standardError.write(Data("sign-in was declined\n".utf8)); exit(1) }
+    if scenario != "loginquiet" { print("Login successful.") }
+    exit(0)
+}
+
 // MARK: claude
 if args == ["auth", "status"] {
     switch scenario {
@@ -49,6 +57,13 @@ if args.first == "-p" {
         emit(["type": "assistant", "error": "rate_limit", "message": [:] as [String: Any]])
         emit(["type": "result", "subtype": "success", "is_error": true, "result": "limit"])
         exit(1)
+    }
+    if scenario == "helpers" {
+        emit(["type": "system", "subtype": "task_started", "task_id": "t1", "task_type": "local_agent", "description": "Read the notes"])
+        emit(["type": "system", "subtype": "task_started", "task_id": "t2", "task_type": "local_agent", "description": "Check the plan"])
+        emit(["type": "system", "subtype": "task_started", "task_id": "b1", "task_type": "local_bash", "description": "not a sub-agent"])
+        emit(["type": "system", "subtype": "task_notification", "task_id": "t1", "status": "completed"])
+        emit(["type": "system", "subtype": "task_notification", "task_id": "t2", "status": "failed"])
     }
     for t in ["Hello ", "from ", "fake"] { emit(["type": "stream_event", "event": ["type": "content_block_delta", "delta": ["type": "text_delta", "text": t]]]) }
     emit(["type": "result", "subtype": "success", "is_error": false, "result": "Hello from fake",
@@ -84,11 +99,22 @@ if args == ["app-server"] {
             log("limits thread=\(p["threadId"] ?? "none")")
             emit(["id": id, "result": ["rateLimits": ["limitId": "codex", "planType": "plus", "primary": ["usedPercent": limitUsed, "windowDurationMins": 300, "resetsAt": 1_900_000_000], "secondary": ["usedPercent": 40, "windowDurationMins": 10080, "resetsAt": 1_900_500_000]]]])
         case "thread/start", "thread/resume":
+            log("agents=\((p["config"] as? [String: Any])?["agents.enabled"] ?? "none")")
             log("thread sandbox=\(p["sandbox"] ?? "") approval=\(p["approvalPolicy"] ?? "") reviewer=\(p["approvalsReviewer"] ?? "")")
             emit(["id": id, "result": ["thread": ["id": "th"], "model": "fake-1", "modelProvider": scenario == "otherprovider" ? "elsewhere" : "openai"]])
         case "turn/start":
             log("turn sandbox=\((p["sandboxPolicy"] as? [String: Any])?["type"] ?? "")")
             emit(["id": id, "result": ["turn": ["id": "tu", "status": "inProgress"]]])
+            if scenario == "helpers" {
+                for h in ["h1", "h2"] {
+                    emit(["method": "item/started", "params": ["threadId": "th", "turnId": "tu", "item": ["type": "subAgentActivity", "id": h, "kind": "started", "agentThreadId": h, "agentPath": "/root/part_\(h)"]]])
+                    emit(["method": "turn/started", "params": ["threadId": h, "turn": ["id": "turn-\(h)", "status": "inProgress"]]])
+                    emit(["method": "item/agentMessage/delta", "params": ["threadId": h, "turnId": "x", "itemId": "x", "delta": "SECRET HELPER TALK"]])
+                    emit(["method": "thread/tokenUsage/updated", "params": ["threadId": h, "turnId": "x", "tokenUsage": ["last": ["inputTokens": 10, "cachedInputTokens": 0, "outputTokens": 1]]]])
+                }
+                emit(["method": "turn/completed", "params": ["threadId": "h1", "turn": ["id": "turn-h1", "status": "completed"]]])
+                emit(["method": "item/started", "params": ["threadId": "th", "turnId": "tu", "item": ["type": "subAgentActivity", "id": "d", "kind": "completed", "agentThreadId": "h1"]]])
+            }
             if scenario == "hang" { continue }
             if scenario == "approval" {
                 emit(["id": 900, "method": "item/commandExecution/requestApproval", "params": ["threadId": "th", "turnId": "tu", "itemId": "i", "command": "touch demo.txt", "cwd": "/demo", "reason": "write"]])
@@ -106,8 +132,9 @@ if args == ["app-server"] {
                 emit(["method": "turn/completed", "params": ["threadId": "th", "turn": ["id": "tu", "status": "completed"]]])
             }
         case "turn/interrupt":
+            log("interrupt \(p["threadId"] ?? "")")
             emit(["id": id, "result": [:] as [String: Any]])
-            emit(["method": "turn/completed", "params": ["threadId": "th", "turn": ["id": "tu", "status": "interrupted"]]])
+            if p["threadId"] as? String == "th" { emit(["method": "turn/completed", "params": ["threadId": "th", "turn": ["id": "tu", "status": "interrupted"]]]) }
         default: emit(["id": id, "error": ["code": -32601, "message": "unknown"]])
         }
     }

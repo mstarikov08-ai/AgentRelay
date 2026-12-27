@@ -29,7 +29,7 @@ struct ParticipantEditor: View {
                 Toggle(L.t("lead.toggle"), isOn: Binding(get: { model.engine.workspace(workspace)?.leadID == id }, set: { model.engine.chooseLead($0 ? id : nil, in: workspace) }))
                 Note(L.t("lead.detail"))
             }
-            if needsSignIn(r), let c = signInCommand(p) { Section { ContinueButton(command: c, title: "signIn.button", note: "signIn.note") } }
+            if needsSignIn(r), SignIn.arguments(for: p.kind) != nil { Section { SignInBox(participant: p) } }
             if p.kind.supportsModelChoice, !models.isEmpty {
                 Section {
                     Picker(L.t("participant.model"), selection: bind(p, \.model)) {
@@ -49,6 +49,12 @@ struct ParticipantEditor: View {
                     Picker(L.t("participant.access"), selection: bind(p, \.access)) { ForEach(p.kind.accessLevels, id: \.self) { Text($0.title).tag($0) } }
                     Text(L.t("access.\(p.access.rawValue).\(p.kind == .codex ? "codex" : p.kind == .claudeCode ? "claude" : "other")"))
                         .font(.system(size: 12.5)).foregroundStyle(Tone.soft).fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            if p.kind == .codex || p.kind == .claudeCode {
+                Section {
+                    Toggle(L.t("helper.toggle"), isOn: Binding(get: { p.usesHelpers }, set: { v in model.engine.updateParticipant(id) { $0.helpers = v } })).disabled(!p.canUseHelpers)
+                    Note(L.t(p.canUseHelpers ? "helper.detail" : "helper.needsRead"))
                 }
             }
             if p.kind == .manual {
